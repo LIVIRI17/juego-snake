@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Culebrita Espacial 🚀</title>
+<style>
+  :root{
+    --accent:#00ff88;
+    --accent2:#ffdd55;
+  }
+  html,body{
+    height:100%;
+    margin:0;
+    font-family:"Courier New",monospace;
+    background:#75d66f; /* fondo verde pasto */
+    color:#0f3810;
+    overflow:hidden;
+  }
+  .wrap{
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    height:100%;
+    padding:12px;
+    text-align:center;
+    box-sizing:border-box;
+  }
+  canvas{
+    display:block;
+    background:#7ed957; /* verde más claro para el pasto */
+    image-rendering:pixelated;
+    border-radius:8px;
+    margin-bottom:10px;
+    box-shadow:0 0 25px rgba(0,255,136,0.25);
+    touch-action:none;
+  }
+  .score{font-size:20px;font-weight:bold;color:var(--accent2);margin-bottom:6px;}
+  .status{font-size:14px;color:#2f613a;margin-bottom:10px;}
+  .btn{
+    background:rgba(255,255,255,0.15);
+    border:1px solid rgba(0,0,0,0.2);
+    border-radius:8px;
+    color:#0f3810;
+    font-weight:bold;
+    text-transform:uppercase;
+    padding:8px 14px;
+    cursor:pointer;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="score" id="score">Score: 0</div>
+  <canvas id="game" width="400" height="400" tabindex="0"></canvas>
+  <div class="status" id="status">Listo</div>
+  <button class="btn" id="startBtn">Iniciar</button>
+  <div style="margin-top:8px;font-size:12px;opacity:0.7;">
+    Usa flechas o WASD — Espacio para reiniciar
+  </div>
+</div>
+
+<script>
+/* === CONFIGURACIÓN === */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d',{alpha:false});
+const scoreEl = document.getElementById('score');
+const statusEl = document.getElementById('status');
+const startBtn = document.getElementById('startBtn');
+
+let GRID = 20;
+let CELL = 0;
+let FPS = 10;
+let tickInterval = null;
+let snake = [];
+let dir = {x:1,y:0};
+let nextDir = {x:1,y:0};
+let food = null;
+let score = 0;
+let running = false;
+let pendingGrow = 0;
+
+/* === AUDIO === */
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function playEat(){
+  const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.type='square';o.frequency.setValueAtTime(880,audioCtx.currentTime);
+  o.frequency.exponentialRampToValueAtTime(1400,audioCtx.currentTime+0.08);
+  g.gain.setValueAtTime(0.0001,audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.2,audioCtx.currentTime+0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001,audioCtx.currentTime+0.18);
+  o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+0.19);
+}
+function playLose(){
+  const n=audioCtx.currentTime,o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.type='sawtooth';o.frequency.setValueAtTime(400,n);
+  o.frequency.exponentialRampToValueAtTime(60,n+0.6);
+  g.gain.setValueAtTime(0.0001,n);g.gain.exponentialRampToValueAtTime(0.3,n+0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001,n+0.7);
+  o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(n+0.8);
+}
+
+/* === IMÁGENES DE NAVE ESPACIAL === */
+const shipImages = [];
+const shipSources = [
+  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTIiIGhlaWdodD0iMTIiIHZpZXdCb3g9IjAgMCAxMiAxMiIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBmaWxsPSIjMDBmZiIgZD0iTTYgMCA3IDMgOCA1IDcgNiA2IDcgNSA2IDQgNSAzIDQgNCA1IDUgMyA3IDMgNiAwWiIvPjwvc3ZnPg==',
+  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTIiIGhlaWdodD0iMTIiIHZpZXdCb3g9IjAgMCAxMiAxMiIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSI2IiBjeT0iNiIgcj0iMiIgZmlsbD0iI2ZmNTAwMCIvPjwvc3ZnPg==',
+  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMTIiIGhlaWdodD0iMTIiIHZpZXdCb3g9IjAgMCAxMiAxMiIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBmaWxsPSIjZmY0NDAwIiBkPSJNNSAxbDIgMi0yIDItMi0yeiIvPjwvc3ZnPg=='
+];
+for(let src of shipSources){
+  const img = new Image();
+  img.src = src;
+  shipImages.push(img);
+}
+const ships = [];
+function generateShips(){
+  ships.length=0;
+  const count=8;
+  for(let i=0;i<count;i++){
+    ships.push({
+      x: Math.random(),
+      y: Math.random(),
+      img: shipImages[i%shipImages.length],
+      size: 20+Math.random()*30,
+      speed: 0.0003+Math.random()*0.0007
+    });
+  }
+}
+
+/* === IMAGEN DE MANZANA === */
+const appleImg = new Image();
+appleImg.src =
+  'data:image/svg+xml;base64,' +
+  btoa(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <circle cx="32" cy="36" r="20" fill="#d00000"/>
+  <rect x="30" y="8" width="4" height="10" fill="#3b7d1b" rx="2"/>
+  <path d="M32 8 C28 4, 22 6, 20 10" stroke="#3b7d1b" stroke-width="3" fill="none" stroke-linecap="round"/>
+  </svg>`);
+
+/* === FUNCIONES BASE === */
+function resizeCanvas(){
+  const size = Math.min(window.innerWidth*0.85, window.innerHeight*0.75);
+  canvas.width = canvas.height = Math.floor(size);
+  CELL = canvas.width / GRID;
+  draw();
+}
+
+function rndInt(min,max){return Math.floor(Math.random()*(max-min+1))+min;}
+function placeFood(){
+  const occupied = new Set(snake.map(s=>s.x+','+s.y));
+  while(true){
+    const x=rndInt(0,GRID-1),y=rndInt(0,GRID-1);
+    if(!occupied.has(x+','+y)){food={x,y};break;}
+  }
+}
+function resetGame(){
+  const cx=Math.floor(GRID/2),cy=Math.floor(GRID/2);
+  snake=[{x:cx-1,y:cy},{x:cx,y:cy},{x:cx+1,y:cy}];
+  dir={x:1,y:0};nextDir={x:1,y:0};
+  score=0;pendingGrow=0;running=false;
+  placeFood();updateHUD();draw();
+}
+function updateHUD(msg){
+  scoreEl.textContent="Score: "+score;
+  statusEl.textContent=msg|| (running?"Jugando":"Listo");
+}
+
+/* === LÓGICA === */
+function tick(){
+  if(!running) return;
+  if((nextDir.x!==-dir.x)||(nextDir.y!==-dir.y)) dir=nextDir;
+  const head={...snake[snake.length-1]};
+  head.x+=dir.x;head.y+=dir.y;
+  if(head.x<0||head.x>=GRID||head.y<0||head.y>=GRID){gameOver();return;}
+  for(let s of snake){if(s.x===head.x&&s.y===head.y){gameOver();return;}}
+  snake.push(head);
+  if(food&&head.x===food.x&&head.y===food.y){pendingGrow++;score++;playEat();placeFood();}
+  if(pendingGrow>0) pendingGrow--; else snake.shift();
+  updateHUD();draw();
+}
+
+/* === DIBUJO === */
+function draw(){
+  // Fondo verde
+  ctx.fillStyle="#7ed957";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  // Dibuja naves flotando lentamente
+  const now=performance.now();
+  for(let s of ships){
+    const x=s.x*canvas.width;
+    const y=((s.y + (now*s.speed))%1)*canvas.height;
+    ctx.globalAlpha=0.2;
+    ctx.drawImage(s.img,x,y,s.size,s.size);
+    ctx.globalAlpha=1;
+  }
+
+  // Comida (manzana)
+  if(food) drawApple(food.x,food.y);
+
+  // Serpiente
+  for(let i=0;i<snake.length;i++){
+    const seg=snake[i],head=(i===snake.length-1);
+    drawCell(seg.x,seg.y,false,head);
+  }
+}
+
+function drawApple(gx,gy){
+  const x=gx*CELL, y=gy*CELL;
+  const size=CELL*0.9;
+  ctx.drawImage(appleImg, x+CELL*0.05, y+CELL*0.05, size, size);
+}
+
+function drawCell(gx,gy,isFood=false,isHead=false){
+  const x=gx*CELL,y=gy*CELL;
+  ctx.fillStyle=isHead?"#00ff88":"#0fffc1";
+  ctx.fillRect(x+1,y+1,CELL-2,CELL-2);
+}
+
+/* === EVENTOS === */
+function gameOver(){
+  running=false;updateHUD("Game Over");playLose();
+  canvas.style.boxShadow="0 0 30px rgba(255,77,109,0.6)";
+  setTimeout(()=>canvas.style.boxShadow="0 0 25px rgba(0,255,136,0.25)",600);
+}
+const keyMap={
+  'ArrowUp':{x:0,y:-1},'ArrowDown':{x:0,y:1},
+  'ArrowLeft':{x:-1,y:0},'ArrowRight':{x:1,y:0},
+  'w':{x:0,y:-1},'s':{x:0,y:1},'a':{x:-1,y:0},'d':{x:1,y:0}
+};
+window.addEventListener('keydown',e=>{
+  const k=e.key;if(k===' '){e.preventDefault();startGame();return;}
+  const m=keyMap[k];if(!m)return;
+  e.preventDefault();
+  if(m.x===-dir.x&&m.y===-dir.y)return;
+  nextDir=m;
+});
+function startGame(){
+  if(audioCtx.state==='suspended') audioCtx.resume();
+  resetGame();running=true;updateHUD("Jugando");
+  if(tickInterval) clearInterval(tickInterval);
+  tickInterval=setInterval(tick,1000/FPS);
+  canvas.focus();
+}
+startBtn.addEventListener('click',startGame);
+window.addEventListener('resize',resizeCanvas);
+
+/* === INICIO === */
+generateShips();
+resizeCanvas();
+resetGame();
+canvas.focus();
+</script>
+</body>
+</html>
